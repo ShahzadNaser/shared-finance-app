@@ -14,6 +14,10 @@ from erpnext.accounts.doctype.invoice_discounting.invoice_discounting import get
 from erpnext.accounts.doctype.payment_entry.payment_entry import get_reference_as_per_payment_terms
 from shared_finance_app.utils.workflow import handle_reject_revise
 
+# Payment Reference rows of these types are advances to/from the party itself
+# (no invoice/order yet): they have no company and are not Payment Entry references
+PARTY_DOCTYPES = ("Supplier", "Customer", "Employee")
+
 
 class CustomPaymentRequest(PaymentRequest):
 	def before_save(self, *args, **kwargs):
@@ -80,6 +84,18 @@ class CustomPaymentRequest(PaymentRequest):
 				refs.append((row.reference_doctype, row.reference_name))
 
 		for doctype, name in refs:
+			if doctype in PARTY_DOCTYPES:
+				# Advance against the party: it must be the same party as on the PWA
+				if self.party_type != doctype or self.party != name:
+					frappe.throw(
+						_("Advance reference {0} {1} must match the Party on this Payment Withdrawal Approval").format(
+							_(doctype), frappe.bold(name)
+						),
+						title=_("Invalid Reference"),
+					)
+				continue
+			if not frappe.get_meta(doctype).has_field("company"):
+				continue
 			company = frappe.db.get_value(doctype, name, "company")
 			if company and company != self.company:
 				frappe.throw(
@@ -629,6 +645,9 @@ def create_payment_entry(self, submit=True):
 		references = []
 		for row in self.payment_request_reference:
 			grand_total += row.allocated_amount or 0
+			if row.reference_doctype in PARTY_DOCTYPES:
+				# Advance: the amount stays unallocated on the Payment Entry
+				continue
 			references.append({
 				'reference_doctype':row.reference_doctype,
 				'reference_name':row.reference_name,
